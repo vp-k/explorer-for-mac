@@ -159,7 +159,7 @@ public enum FileOperations {
         let target = url.deletingLastPathComponent().appendingPathComponent(newName)
         if url.lastPathComponent == newName { return OperationResult(record: nil, resultURLs: [url], skipped: []) }
         let caseOnly = url.lastPathComponent.caseInsensitiveCompare(newName) == .orderedSame
-        if exists(target) && !(caseOnly && sameLocation(url, target)) {
+        if exists(target) && !(caseOnly && sameEntry(url, target)) {
             throw FileOperationError.alreadyExists(target.path)
         }
         if caseOnly {
@@ -352,6 +352,22 @@ public enum FileOperations {
         }
     }
 
+    /// Entry identity for mutations: resolve ancestor directories, but never the final link.
+    /// lstat also handles case/Unicode aliases and retains existing hard-link identity checks.
+    private static func sameEntry(_ a: URL, _ b: URL) -> Bool {
+        func entryPath(_ url: URL) -> String {
+            url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+                .appendingPathComponent(url.lastPathComponent).path
+        }
+        if entryPath(a) == entryPath(b) { return true }
+        var lhs = stat()
+        var rhs = stat()
+        guard lstat(a.path, &lhs) == 0, lstat(b.path, &rhs) == 0 else { return false }
+        return lhs.st_dev == rhs.st_dev && lhs.st_ino == rhs.st_ino
+    }
+
+    /// Target/location equivalence for directory safety and selection-result deduplication.
+    /// This must not be used to identify entries being renamed or replaced.
     private static func sameLocation(_ a: URL, _ b: URL) -> Bool {
         if a.standardizedFileURL.resolvingSymlinksInPath().path == b.standardizedFileURL.resolvingSymlinksInPath().path { return true }
         guard let lhs = try? a.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
@@ -609,20 +625,20 @@ public enum FileOperations {
         if exists(target) {
             // Finder metadata never needs a conflict dialog. Preserve the source for undo when moving.
             if source.lastPathComponent == ".DS_Store", target.lastPathComponent == ".DS_Store",
-               !isDirectoryItem(source), !isDirectoryItem(target), !sameLocation(source, target) {
+               !isDirectoryItem(source), !isDirectoryItem(target), !sameEntry(source, target) {
                 if moving { try displaceToTrash(source, state: &state) }
                 try state.progress?.complete(source)
                 return nil
             }
-            let selectedSource = state.sources.contains { sameLocation($0, target) }
+            let selectedSource = state.sources.contains { sameEntry($0, target) }
             if !selectedSource && hasWholeDirectoryName(source) && hasWholeDirectoryName(target) {
-                guard !sameLocation(source, target) else { throw FileOperationError.alreadyExists(target.path) }
+                guard !sameEntry(source, target) else { throw FileOperationError.alreadyExists(target.path) }
                 try mergeDirectory(source, into: target, moving: moving, conflict: conflict, state: &state)
                 return target
             }
             // A whole directory transferred earlier also owns every child now being merged into it.
             let alreadyWritten = state.writtenItems.contains {
-                sameLocation($0, target) || (isDirectoryItem($0) && contains(target, in: $0))
+                sameEntry($0, target) || (isDirectoryItem($0) && contains(target, in: $0))
             }
             let keepBoth = selectedSource || duplicate || alreadyWritten
             let policy = keepBoth ? .keepBoth : conflict(target)
@@ -637,7 +653,7 @@ public enum FileOperations {
                     availableName(target.lastPathComponent, in: target.deletingLastPathComponent(),
                                   isDirectory: hasWholeDirectoryName(source)))
             case .replace:
-                guard !sameLocation(source, target) else { throw FileOperationError.alreadyExists(target.path) }
+                guard !sameEntry(source, target) else { throw FileOperationError.alreadyExists(target.path) }
                 try displaceToTrash(target, state: &state)
             }
         }

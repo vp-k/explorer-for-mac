@@ -34,23 +34,41 @@ public struct FileItem: Hashable, Identifiable, Sendable {
 
     /// 디스크에서 메타데이터를 읽어 만든다. 심볼릭 링크는 대상의 종류를 따른다.
     public static func load(_ url: URL) throws -> FileItem {
+        try load(url) { target in
+            try target.resourceValues(forKeys: [
+                .isDirectoryKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey,
+                .creationDateKey, .contentTypeKey
+            ])
+        }
+    }
+
+    // Exercise target metadata errors independently of Foundation's partial-value fallback.
+    static func load(_ url: URL, readTargetValues: (URL) throws -> URLResourceValues) throws -> FileItem {
         let url = url.standardizedFileURL
-        let own = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isHiddenKey])
-        let target = own.isSymbolicLink == true ? url.resolvingSymlinksInPath() : url
-        let values = try target.resourceValues(forKeys: [
-            .isDirectoryKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey,
-            .creationDateKey, .contentTypeKey
-        ])
+        // Read the entry without following the final link, even when its target is unavailable.
+        let own = try FileManager.default.attributesOfItem(atPath: url.path)
+        let isSymlink = own[.type] as? FileAttributeType == .typeSymbolicLink
+        let hidden = (try? url.resourceValues(forKeys: [.isHiddenKey]))?.isHidden == true
+        let target = isSymlink ? url.resolvingSymlinksInPath() : url
+        let values: URLResourceValues
+        do {
+            values = try readTargetValues(target)
+        } catch {
+            guard isSymlink else { throw error }
+            // A broken, cyclic or inaccessible target must not hide the link itself.
+            values = URLResourceValues()
+        }
         let directory = values.isDirectory == true
         let package = values.isPackage == true
         let ext = url.pathExtension.lowercased()
         let type = values.contentType ?? UTType(filenameExtension: ext)
         return FileItem(
             url: url, name: url.lastPathComponent, isDirectory: directory, isPackage: package,
-            isHidden: own.isHidden == true || url.lastPathComponent.hasPrefix("."),
-            isSymlink: own.isSymbolicLink == true,
-            size: directory ? nil : values.fileSize.map(Int64.init),
-            dateModified: values.contentModificationDate, dateCreated: values.creationDate,
+            isHidden: hidden || url.lastPathComponent.hasPrefix("."),
+            isSymlink: isSymlink,
+            size: directory ? nil : (values.fileSize.map(Int64.init) ?? (own[.size] as? NSNumber)?.int64Value),
+            dateModified: values.contentModificationDate ?? own[.modificationDate] as? Date,
+            dateCreated: values.creationDate ?? own[.creationDate] as? Date,
             typeDescription: directory && !package ? CL("파일 폴더") : (type?.localizedDescription ?? CL("파일")),
             fileExtension: ext
         )
@@ -60,10 +78,24 @@ public struct FileItem: Hashable, Identifiable, Sendable {
 public enum DirectoryLister {
     /// 폴더의 직속 항목. showHidden=false 면 숨김(점 파일, hidden 플래그) 제외.
     public static func contents(of url: URL, showHidden: Bool) throws -> [FileItem] {
+        try contents(of: url, showHidden: showHidden, loadItem: FileItem.load)
+    }
+
+    // Injection permits deterministic coverage of an entry disappearing after enumeration.
+    static func contents(of url: URL, showHidden: Bool,
+                         loadItem: (URL) throws -> FileItem) throws -> [FileItem] {
+        let logical = url.standardizedFileURL
+        // Foundation enumeration can reject a final directory symlink with ENOTDIR.
+        // Resolve for I/O only; preserve the user's logical path in every returned entry.
         let urls = try FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: [.isHiddenKey, .isDirectoryKey],
+            at: logical.resolvingSymlinksInPath(),
+            includingPropertiesForKeys: [.isHiddenKey, .isDirectoryKey],
             options: showHidden ? [] : [.skipsHiddenFiles]
         )
-        return try urls.map { try FileItem.load($0) }.filter { showHidden || !$0.isHidden }
+        // Entries may disappear or become unreadable after enumeration. The directory read
+        // above still throws; a single entry failure must not discard the remaining list.
+        return urls.compactMap {
+            try? loadItem(logical.appendingPathComponent($0.lastPathComponent))
+        }.filter { showHidden || !$0.isHidden }
     }
 }
