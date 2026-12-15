@@ -30,7 +30,17 @@
 
 재실행: `swift test --filter SymlinkRegressionTests` 또는 `swift test`.
 
-`scripts/build-app.sh` 유니버설 릴리스 빌드도 성공했다. `build/Explorer.app/Contents/MacOS/Explorer`에 arm64와 x86_64가 포함됨을 `lipo -archs`로 확인했고, ad-hoc 서명 후 `codesign --verify --strict`와 Info.plist 검증을 통과했다. `python3 scripts/check-strings.py`는 모든 번역에서 누락 0개를 보고했다. Intel 바이너리의 직접 실행과 공증은 검증하지 않았다.
+`scripts/build-app.sh` 유니버설 릴리스 빌드도 성공했다. `build/Explorer.app/Contents/MacOS/Explorer`에 arm64와 x86_64가 포함됨을 `lipo -archs`로 확인했고, ad-hoc 서명 후 `codesign --verify --strict`와 Info.plist 검증을 통과했다. `python3 scripts/check-strings.py`는 모든 번역에서 누락 0개를 보고했다. Intel 바이너리의 직접 실행은 미검증이다. 최종 배포용 Developer ID 서명과 공증은 아래 릴리스 기록을 참고한다.
+
+## 1.3.1 릴리스 기록
+
+- 앱 버전 1.3.1, 빌드 번호 10. 심볼릭 링크 수정은 커밋 `59d7446`에 포함된다.
+- `Developer ID Application: Bitlab (X8265KB9W8)`로 hardened runtime 서명했다.
+- Apple 공증 승인: `5de8161f-f806-4552-9c36-02c56faddda0` (2026-12-15).
+- 티켓 부착 후 `stapler validate`, `codesign --verify --strict`, `spctl --assess`를 통과했다. Gatekeeper 결과는 `Notarized Developer ID`이다.
+- 배포 ZIP: `Explorer-1.3.1.zip`.
+- SHA-256: `075f44ff84f7e46b5fa6391782aff711374d461fb73ace16ed23fbb53019264b`.
+- 공증 프로필과 재배포 절차는 [releasing.md](releasing.md)에 기록했다. 위 미검증 범위는 그대로 적용한다.
 
 실제 파일시스템 테스트는 깨진 링크·순환 링크·숨김 링크, 권한 거부 대상, 디렉터리 탐색과 기록, 파일/패키지 종류, 링크와 대상의 충돌, 링크끼리 덮어쓰기 및 undo/redo, 상대 링크 복사·이동·이름 변경, 진행률 전송, 디렉터리 링크의 비병합, 부모 별칭을 통한 같은 위치 작업, 휴지통/영구 삭제의 대상 보존을 다룬다. 오류 주입은 대상 메타데이터 throw 경로에만 사용하며, 목록 경합 테스트는 열거된 파일을 실제로 삭제한다.
 
